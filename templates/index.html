@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Needleman-Wunsch Aligner</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;700&family=DM+Mono:wght@400;500&family=Lato:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css"/>
+</head>
+<body>
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <span class="masthead-icon">🧬</span>
+      <div>
+        <h1 class="masthead-title">Needleman-Wunsch Aligner</h1>
+        <p class="masthead-sub">Global sequence alignment with animated scoring matrix</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+
+    <!-- ── INPUT CARD ───────────────────────────────────────── -->
+    <section class="card">
+      <h2 class="card-title">Input Sequences</h2>
+
+      <div class="scoring-info">
+        <span class="score-chip match">Match: +1</span>
+        <span class="score-chip mismatch">Mismatch: −1</span>
+        <span class="score-chip gap">Gap: −2</span>
+      </div>
+
+      <div class="input-row">
+        <div class="input-group">
+          <label class="field-label" for="seqOneInput">Sequence 1</label>
+          <input
+            type="text" id="seqOneInput"
+            class="seq-input" maxlength="20"
+            placeholder="e.g. GATTACA"
+            autocomplete="off" spellcheck="false"
+          />
+        </div>
+        <div class="input-group">
+          <label class="field-label" for="seqTwoInput">Sequence 2</label>
+          <input
+            type="text" id="seqTwoInput"
+            class="seq-input" maxlength="20"
+            placeholder="e.g. GCATGCU"
+            autocomplete="off" spellcheck="false"
+          />
+        </div>
+      </div>
+
+      <button class="align-btn" id="alignBtn">Run Alignment</button>
+      <div class="error-strip" id="errorStrip" style="display:none;"></div>
+    </section>
+
+    <!-- ── RESULTS ───────────────────────────────────────────── -->
+    <div id="resultsArea" style="display:none;">
+
+      <!-- Score banner -->
+      <div class="score-banner" id="scoreBanner" style="display:none;">
+        <span class="score-label">Global Alignment Score</span>
+        <span class="score-number" id="scoreNumber"></span>
+      </div>
+
+      <!-- Matrix card -->
+      <section class="card matrix-card">
+        <div class="matrix-header">
+          <h2 class="card-title">Scoring Matrix</h2>
+          <div class="legend-row">
+            <span class="legend-dot traceback-dot"></span><span class="legend-txt">Traceback path</span>
+            <span class="legend-dot match-dot"></span><span class="legend-txt">Match</span>
+            <span class="legend-dot mismatch-dot"></span><span class="legend-txt">Mismatch</span>
+            <span class="legend-dot gap-dot"></span><span class="legend-txt">Gap</span>
+          </div>
+        </div>
+        <div class="matrix-scroll-wrap">
+          <table class="score-matrix" id="scoreMatrix"></table>
+        </div>
+        <p class="matrix-hint" id="matrixHint">Filling matrix…</p>
+      </section>
+
+      <!-- Alignment result card -->
+      <section class="card" id="alignmentCard" style="display:none;">
+        <h2 class="card-title">Optimal Alignment</h2>
+        <div class="alignment-block">
+          <code class="align-line top-line"  id="alignTop"></code>
+          <code class="align-line mid-line"  id="alignMid"></code>
+          <code class="align-line bot-line"  id="alignBot"></code>
+        </div>
+        <div class="align-legend">
+          <span><strong>|</strong> = match &nbsp;&nbsp; <strong>.</strong> = mismatch &nbsp;&nbsp; <strong>&nbsp;</strong> = gap</span>
+        </div>
+        <div class="align-stats" id="alignStats"></div>
+      </section>
+
+    </div>
+  </main>
+
+  <footer class="page-foot">
+    Needleman-Wunsch Global Aligner &nbsp;·&nbsp; CSC 442 Computational Biology
+  </footer>
+
+<script>
+// ── STATE ────────────────────────────────────────────────────
+let animationTimer = null;
+
+// ── DOM REFS ─────────────────────────────────────────────────
+const alignBtn      = document.getElementById("alignBtn");
+const errorStrip    = document.getElementById("errorStrip");
+const resultsArea   = document.getElementById("resultsArea");
+const scoreBanner   = document.getElementById("scoreBanner");
+const scoreNumber   = document.getElementById("scoreNumber");
+const scoreMatrix   = document.getElementById("scoreMatrix");
+const matrixHint    = document.getElementById("matrixHint");
+const alignmentCard = document.getElementById("alignmentCard");
+
+// ── ALIGN BUTTON ─────────────────────────────────────────────
+alignBtn.addEventListener("click", async () => {
+  const seqOne = document.getElementById("seqOneInput").value.trim().toUpperCase();
+  const seqTwo = document.getElementById("seqTwoInput").value.trim().toUpperCase();
+
+  errorStrip.style.display  = "none";
+  resultsArea.style.display = "none";
+  scoreBanner.style.display = "none";
+  alignmentCard.style.display = "none";
+  scoreMatrix.innerHTML     = "";
+  matrixHint.textContent    = "Filling matrix…";
+
+  if (animationTimer) clearTimeout(animationTimer);
+
+  alignBtn.textContent = "Running…";
+  alignBtn.disabled    = true;
+
+  try {
+    const resp = await fetch("/align", {
+      method:  "POST",
+      headers: { "Content-Type": "application/json" },
+      body:    JSON.stringify({ sequence_one: seqOne, sequence_two: seqTwo })
+    });
+    const data = await resp.json();
+
+    if (!data.success) {
+      errorStrip.textContent    = "⚠ " + data.error;
+      errorStrip.style.display  = "block";
+    } else {
+      resultsArea.style.display = "block";
+      resultsArea.scrollIntoView({ behavior: "smooth" });
+      buildMatrixShell(data);
+      animateMatrix(data);
+    }
+  } catch (e) {
+    errorStrip.textContent   = "⚠ Server error. Is the Flask app running?";
+    errorStrip.style.display = "block";
+  }
+
+  alignBtn.textContent = "Run Alignment";
+  alignBtn.disabled    = false;
+});
+
+// ── BUILD EMPTY TABLE SHELL ───────────────────────────────────
+// Creates the header row + header column, with empty td cells
+// for every score position. Each cell gets a unique id.
+function buildMatrixShell(data) {
+  const rowLabels = data.row_labels;   // seq_one chars
+  const colLabels = data.col_labels;   // seq_two chars
+  const rows      = data.matrix.length;
+  const cols      = data.matrix[0].length;
+
+  scoreMatrix.innerHTML = "";
+
+  // ── Header row ──
+  // Top-left corner cell + blank + each char of seq_two
+  const headerRow = document.createElement("tr");
+  headerRow.appendChild(makeCell("th", "", "corner-cell"));
+  headerRow.appendChild(makeCell("th", "—", "corner-cell"));   // gap col header
+  colLabels.forEach(ch => headerRow.appendChild(makeCell("th", ch, "seq-header")));
+  scoreMatrix.appendChild(headerRow);
+
+  // ── Data rows ──
+  for (let r = 0; r < rows; r++) {
+    const tr = document.createElement("tr");
+
+    // Row header: blank for gap row, then seq_one chars
+    const rowHeaderTxt = r === 0 ? "—" : rowLabels[r - 1];
+    tr.appendChild(makeCell("th", rowHeaderTxt, "seq-header"));
+
+    // Score cells — all blank for now, will be filled by animation
+    for (let c = 0; c < cols; c++) {
+      const td = document.createElement("td");
+      td.id = `cell-${r}-${c}`;
+      td.className = "score-cell blank-cell";
+      tr.appendChild(td);
+    }
+    scoreMatrix.appendChild(tr);
+  }
+}
+
+function makeCell(tag, text, cls) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+
+// ── ANIMATE MATRIX FILL ───────────────────────────────────────
+// Fills cells row by row, left to right, with a short delay.
+// After all cells are filled, runs the traceback highlight.
+function animateMatrix(data) {
+  const matrix    = data.matrix;
+  const arrows    = data.arrows;
+  const traceback = new Set(data.traceback.map(([r,c]) => `${r},${c}`));
+  const rowLabels = data.row_labels;
+  const colLabels = data.col_labels;
+  const rows      = matrix.length;
+  const cols      = matrix[0].length;
+
+  // Flatten cell fill order: row by row
+  const cellQueue = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      cellQueue.push({ r, c });
+    }
+  }
+
+  // Delay between each cell in ms — shorter for longer sequences
+  const totalCells = rows * cols;
+  const cellDelay  = totalCells <= 25 ? 80 : totalCells <= 64 ? 40 : 18;
+
+  let queueIndex = 0;
+
+  function fillNextCell() {
+    if (queueIndex >= cellQueue.length) {
+      // All cells done — show traceback + results
+      matrixHint.textContent = "✓ Matrix complete. Highlighting traceback path…";
+      setTimeout(() => highlightTraceback(data, traceback), 300);
+      return;
+    }
+
+    const { r, c } = cellQueue[queueIndex++];
+    const cellEl   = document.getElementById(`cell-${r}-${c}`);
+    if (!cellEl) { fillNextCell(); return; }
+
+    const score     = matrix[r][c];
+    const direction = arrows[r][c];
+
+    cellEl.textContent = score;
+    cellEl.classList.remove("blank-cell");
+
+    // Colour the cell based on what caused this score
+    if (r === 0 || c === 0) {
+      cellEl.classList.add("cell-init");         // initialisation row/col
+    } else {
+      const seqAchar = rowLabels[r - 1];
+      const seqBchar = colLabels[c - 1];
+      if (direction.includes("diag")) {
+        cellEl.classList.add(seqAchar === seqBchar ? "cell-match" : "cell-mismatch");
+      } else {
+        cellEl.classList.add("cell-gap");
+      }
+    }
+
+    // Add arrow indicator
+    const arrowSpan = document.createElement("span");
+    arrowSpan.className = "cell-arrow";
+    arrowSpan.textContent = directionArrow(direction);
+    cellEl.appendChild(arrowSpan);
+
+    animationTimer = setTimeout(fillNextCell, cellDelay);
+  }
+
+  fillNextCell();
+}
+
+// ── HIGHLIGHT TRACEBACK ───────────────────────────────────────
+function highlightTraceback(data, tracebackSet) {
+  tracebackSet.forEach(key => {
+    const [r, c] = key.split(",").map(Number);
+    const cellEl = document.getElementById(`cell-${r}-${c}`);
+    if (cellEl) cellEl.classList.add("cell-traceback");
+  });
+
+  matrixHint.textContent = "✓ Traceback path highlighted in pink.";
+
+  // Show score banner
+  scoreNumber.textContent = data.final_score;
+  scoreBanner.style.display = "flex";
+
+  // Show alignment strings
+  document.getElementById("alignTop").textContent = data.aligned_top;
+  document.getElementById("alignMid").textContent = data.aligned_mid;
+  document.getElementById("alignBot").textContent = data.aligned_bot;
+
+  // Stats
+  const matchCount    = (data.aligned_mid.match(/\|/g) || []).length;
+  const mismatchCount = (data.aligned_mid.match(/\./g) || []).length;
+  const gapCount      = (data.aligned_mid.match(/ /g)  || []).length;
+  const alnLen        = data.aligned_top.length;
+  const identity      = ((matchCount / alnLen) * 100).toFixed(1);
+
+  document.getElementById("alignStats").innerHTML = `
+    <div class="stats-grid">
+      <div class="stat-pill"><span class="pill-val">${alnLen}</span><span class="pill-key">Alignment length</span></div>
+      <div class="stat-pill"><span class="pill-val">${matchCount}</span><span class="pill-key">Matches</span></div>
+      <div class="stat-pill"><span class="pill-val">${mismatchCount}</span><span class="pill-key">Mismatches</span></div>
+      <div class="stat-pill"><span class="pill-val">${gapCount}</span><span class="pill-key">Gaps</span></div>
+      <div class="stat-pill"><span class="pill-val">${identity}%</span><span class="pill-key">Identity</span></div>
+    </div>
+  `;
+
+  alignmentCard.style.display = "block";
+  alignmentCard.scrollIntoView({ behavior: "smooth" });
+}
+
+// ── DIRECTION → ARROW CHAR ────────────────────────────────────
+function directionArrow(dir) {
+  if (!dir || dir === "origin") return "";
+  const parts = dir.split("|");
+  const symbols = parts.map(d => {
+    if (d === "diag")  return "↖";
+    if (d === "up")    return "↑";
+    if (d === "left")  return "←";
+    return "";
+  });
+  return symbols.join("");
+}
+</script>
+</body>
+</html>
